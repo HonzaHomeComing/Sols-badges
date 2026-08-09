@@ -43,7 +43,9 @@ Flow: paste cookie → **Find badges to delete** → review list → **Agree**
 
 ## 2) Free item claimer
 
-Finds free (0 Robux) on-sale catalog items and claims them.
+Finds free (0 Robux) **UGC 3D items** from everyone (hats, hair, accessories, Limited U, etc.) and claims them.
+
+Skips classic 2D image shirts/pants/t-shirts by default.
 
 Windows: double-click `run_free_items.bat`
 
@@ -55,18 +57,18 @@ Flow: paste cookie → **Find free items** → review list → **Agree — claim
 
 Options in the window:
 
-- **Roblox-created only** (on by default — faster/safer)
 - **Skip already owned**
+- **Include classic image shirts/pants** (off by default)
+- **Roblox official only** (off by default — leave off for community UGC)
 - **Max scan pages** (120 items per page)
 - **Speed** parallel claims
-
-Turn off “Roblox-created only” if you also want free UGC items (much larger scan).
 
 CLI example:
 
 ```bash
 python claim_free_items.py --cli --claim --yes
-python claim_free_items.py --cli --all-creators --max-pages 100 --claim
+python claim_free_items.py --cli --max-pages 100 --claim
+python claim_free_items.py --cli --include-classic-shirts --claim
 ```
 
 ---

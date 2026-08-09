@@ -1,9 +1,12 @@
 #!/usr/bin/env python3
-"""Claim free Roblox catalog items.
+"""Claim free Roblox UGC catalog items.
+
+Defaults to 3D UGC (hats/hair/accessories/Limited U) from all creators.
+Classic 2D image shirts/pants are skipped unless enabled.
 
 Window flow:
 1. Paste your .ROBLOSECURITY cookie
-2. Scan for free on-sale items
+2. Scan for free on-sale UGC items
 3. Review the list
 4. Press Agree to claim them
 """
@@ -39,14 +42,16 @@ OWNED_URL = (
 DEFAULT_CLAIM_WORKERS = 8
 DEFAULT_MAX_PAGES = 40  # 40 * 120 = up to ~4800 items per scan pass
 
-# Common avatar/catalog asset types.
-DEFAULT_ASSET_TYPE_IDS = [
-    2,  # T-Shirt
+# Classic 2D "image" clothing — excluded by default.
+CLASSIC_IMAGE_CLOTHING_TYPE_IDS = [
+    2,  # Classic T-Shirt
+    11,  # Classic Shirt
+    12,  # Classic Pants
+]
+
+# 3D UGC accessories / layered clothing / gear (no classic image shirts).
+UGC_3D_ASSET_TYPE_IDS = [
     8,  # Hat
-    11,  # Shirt
-    12,  # Pants
-    17,  # Head
-    18,  # Face
     19,  # Gear
     41,  # Hair
     42,  # Face accessory
@@ -55,7 +60,7 @@ DEFAULT_ASSET_TYPE_IDS = [
     45,  # Front
     46,  # Back
     47,  # Waist
-    64,  # TShirtAccessory
+    64,  # TShirtAccessory (3D layered, not classic image)
     65,  # ShirtAccessory
     66,  # PantsAccessory
     67,  # JacketAccessory
@@ -174,14 +179,39 @@ def is_claimable_free_item(item: dict[str, Any]) -> bool:
     if price_status and price_status not in {"free"}:
         return False
 
-    sale_location = str(item.get("saleLocationType") or "")
-    if sale_location in {"ExperiencesDevApiOnly", "ExperienceByPlaceIdOnly"}:
-        return False
-
     if not item.get("productId") and not item.get("collectibleItemId"):
         return False
 
+    restrictions = set(item.get("itemRestrictions") or [])
+    is_collectible = bool(item.get("collectibleItemId")) or ("Collectible" in restrictions)
+
+    try:
+        total_qty = int(item.get("totalQuantity") or 0)
+        units = item.get("unitsAvailableForConsumption")
+        units_i = int(units) if units is not None else None
+    except (TypeError, ValueError):
+        total_qty = 0
+        units_i = None
+
+    # Sold-out Limited U ("No Resellers" / 0 remaining).
+    if total_qty > 0 and units_i is not None and units_i <= 0:
+        return False
+
+    sale_location = str(item.get("saleLocationType") or "")
+    if sale_location in {"ExperiencesDevApiOnly", "ExperienceByPlaceIdOnly"}:
+        # Many free Limited U items are experience-gated. Still list in-stock free
+        # collectibles so Agree can try the collectible purchase API.
+        if not (is_collectible and units_i is not None and units_i > 0):
+            return False
+
     return True
+
+
+def asset_type_ids_for_scan(*, include_classic_shirts: bool) -> list[int]:
+    types = list(UGC_3D_ASSET_TYPE_IDS)
+    if include_classic_shirts:
+        types.extend(CLASSIC_IMAGE_CLOTHING_TYPE_IDS)
+    return types
 
 
 def item_label(item: dict[str, Any]) -> str:
@@ -193,18 +223,19 @@ def item_label(item: dict[str, Any]) -> str:
     )
 
 
-def scan_free_items(
+def _scan_catalog_pass(
     client: RobloxSession,
     *,
+    asset_types: list[int],
+    sales_type_filter: int | None,
     roblox_only: bool,
+    include_classic_shirts: bool,
     max_pages: int,
-    log: LogFn | None = None,
-    should_cancel: Callable[[], bool] | None = None,
-) -> list[dict[str, Any]]:
-    log = log or (lambda _msg: None)
-    should_cancel = should_cancel or (lambda: False)
-
-    found: dict[tuple[str, int], dict[str, Any]] = {}
+    found: dict[tuple[str, int], dict[str, Any]],
+    log: LogFn,
+    should_cancel: Callable[[], bool],
+    pass_name: str,
+) -> None:
     cursor: str | None = ""
     page = 0
 
@@ -221,7 +252,9 @@ def scan_free_items(
             ("SortType", 3),
             ("IncludeNotForSale", "false"),
         ]
-        for asset_type in DEFAULT_ASSET_TYPE_IDS:
+        if sales_type_filter is not None:
+            params.append(("SalesTypeFilter", sales_type_filter))
+        for asset_type in asset_types:
             params.append(("AssetTypeIds", asset_type))
         if roblox_only:
             params.extend([("CreatorType", 1), ("CreatorTargetId", 1)])
@@ -241,13 +274,65 @@ def scan_free_items(
         for item in page_data:
             if not is_claimable_free_item(item):
                 continue
+            asset_type = item.get("assetType")
+            if (
+                not include_classic_shirts
+                and asset_type in CLASSIC_IMAGE_CLOTHING_TYPE_IDS
+            ):
+                continue
             key = (str(item.get("itemType") or "Asset"), int(item["id"]))
             found[key] = item
 
-        log(f"Scanned page {page} · claimable free items so far: {len(found)}")
+        log(
+            f"[{pass_name}] page {page} · claimable free items so far: {len(found)}"
+        )
         cursor = payload.get("nextPageCursor")
         if not cursor:
             break
+
+
+def scan_free_items(
+    client: RobloxSession,
+    *,
+    roblox_only: bool,
+    include_classic_shirts: bool,
+    max_pages: int,
+    log: LogFn | None = None,
+    should_cancel: Callable[[], bool] | None = None,
+) -> list[dict[str, Any]]:
+    log = log or (lambda _msg: None)
+    should_cancel = should_cancel or (lambda: False)
+
+    found: dict[tuple[str, int], dict[str, Any]] = {}
+    asset_types = asset_type_ids_for_scan(
+        include_classic_shirts=include_classic_shirts
+    )
+
+    # SalesTypeFilter 2 = Limited / Limited U collectibles (community free UGC).
+    # SalesTypeFilter 1 = standard non-limited catalog freebies.
+    passes: list[tuple[str, int | None]] = [
+        ("limited-ugc", 2),
+        ("standard-free", 1),
+    ]
+    if roblox_only:
+        passes = [("roblox-free", 1)]
+
+    for pass_name, sales_type in passes:
+        if should_cancel():
+            raise RuntimeError("Cancelled.")
+        log(f"Scanning {pass_name}...")
+        _scan_catalog_pass(
+            client,
+            asset_types=asset_types,
+            sales_type_filter=sales_type,
+            roblox_only=roblox_only,
+            include_classic_shirts=include_classic_shirts,
+            max_pages=max_pages,
+            found=found,
+            log=log,
+            should_cancel=should_cancel,
+            pass_name=pass_name,
+        )
 
     return list(found.values())
 
@@ -458,7 +543,8 @@ class FreeItemClaimerApp(tk.Tk):
         ).pack(anchor=tk.W)
         ttk.Label(
             root,
-            text="Finds free on-sale catalog items and claims them on your account.",
+            text="Finds free UGC 3D items (hats, hair, accessories, Limited U, etc). "
+            "Skips classic image shirts/pants.",
         ).pack(anchor=tk.W, pady=(2, 12))
 
         ttk.Label(root, text="Your .ROBLOSECURITY cookie").pack(anchor=tk.W)
@@ -477,17 +563,23 @@ class FreeItemClaimerApp(tk.Tk):
 
         options = ttk.Frame(root)
         options.pack(fill=tk.X, pady=(0, 8))
-        self.roblox_only_var = tk.BooleanVar(value=True)
-        ttk.Checkbutton(
-            options,
-            text="Roblox-created only (faster / safer)",
-            variable=self.roblox_only_var,
-        ).pack(side=tk.LEFT)
         self.skip_owned_var = tk.BooleanVar(value=True)
         ttk.Checkbutton(
             options,
             text="Skip already owned",
             variable=self.skip_owned_var,
+        ).pack(side=tk.LEFT)
+        self.include_classic_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            options,
+            text="Include classic image shirts/pants",
+            variable=self.include_classic_var,
+        ).pack(side=tk.LEFT, padx=(12, 0))
+        self.roblox_only_var = tk.BooleanVar(value=False)
+        ttk.Checkbutton(
+            options,
+            text="Roblox official only",
+            variable=self.roblox_only_var,
         ).pack(side=tk.LEFT, padx=(12, 0))
 
         pages_row = ttk.Frame(root)
@@ -630,6 +722,7 @@ class FreeItemClaimerApp(tk.Tk):
         self._set_summary("Loading free items...")
 
         roblox_only = bool(self.roblox_only_var.get())
+        include_classic = bool(self.include_classic_var.get())
         skip_owned = bool(self.skip_owned_var.get())
         max_pages = max(5, int(self.max_pages_var.get()))
 
@@ -643,6 +736,7 @@ class FreeItemClaimerApp(tk.Tk):
                 items = scan_free_items(
                     client,
                     roblox_only=roblox_only,
+                    include_classic_shirts=include_classic,
                     max_pages=max_pages,
                     log=self._set_status,
                     should_cancel=self._cancel.is_set,
@@ -661,7 +755,12 @@ class FreeItemClaimerApp(tk.Tk):
                 self._items = items
                 self._fill_list(items)
                 self._set_progress(1, 1)
-                scope = "Roblox-created" if roblox_only else "catalog"
+                if roblox_only:
+                    scope = "Roblox official"
+                elif include_classic:
+                    scope = "UGC + classic"
+                else:
+                    scope = "UGC 3D"
                 self._set_summary(
                     f"Will CLAIM {len(items)} free {scope} items"
                     + (" (unowned only)." if skip_owned else ".")
@@ -781,9 +880,14 @@ def parse_args() -> argparse.Namespace:
     parser.add_argument("--claim", action="store_true", help="CLI: actually claim.")
     parser.add_argument("--yes", action="store_true", help="CLI: skip confirm.")
     parser.add_argument(
-        "--all-creators",
+        "--roblox-only",
         action="store_true",
-        help="CLI: include UGC free items, not only Roblox-created.",
+        help="CLI: only Roblox official items (default is all creators / UGC).",
+    )
+    parser.add_argument(
+        "--include-classic-shirts",
+        action="store_true",
+        help="CLI: also include classic 2D image shirts/pants/t-shirts.",
     )
     parser.add_argument(
         "--max-pages",
@@ -815,12 +919,13 @@ def run_cli(args: argparse.Namespace) -> int:
     log(f"Signed in as {user_id}")
     items = scan_free_items(
         client,
-        roblox_only=not args.all_creators,
+        roblox_only=args.roblox_only,
+        include_classic_shirts=args.include_classic_shirts,
         max_pages=args.max_pages,
         log=log,
     )
     items = filter_unowned(client, user_id, items, log=log)
-    log(f"Claimable free items: {len(items)}")
+    log(f"Claimable free UGC items: {len(items)}")
     for item in items[:50]:
         log(f"- {item_label(item)}")
     if len(items) > 50:
@@ -852,7 +957,13 @@ def run_cli(args: argparse.Namespace) -> int:
 
 def main() -> int:
     args = parse_args()
-    if args.cli or args.claim or args.yes or args.all_creators:
+    if (
+        args.cli
+        or args.claim
+        or args.yes
+        or args.roblox_only
+        or args.include_classic_shirts
+    ):
         return run_cli(args)
     app = FreeItemClaimerApp()
     app.mainloop()
