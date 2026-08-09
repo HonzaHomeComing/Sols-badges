@@ -5,6 +5,7 @@ Windowed Roblox tools:
 1. **Badge cleaner** — keep Sol's Studio badges, delete the rest
 2. **Free item claimer** — scan free catalog items and claim them
 3. **Limited deals browser** — browse limiteds by your max price with previews
+4. **Spending analyzer** — total Robux spent, categories, EUR/CZK estimates
 
 ## Setup
 
@@ -20,7 +21,7 @@ pip install -r requirements.txt
 
 ## Cookie
 
-Needed for badge cleaner + free item claimer (not required for the limited deals browser):
+Needed for badge cleaner, free item claimer, and spending analyzer (not required for the limited deals browser):
 
 1. Log into [roblox.com](https://www.roblox.com)
 2. DevTools → Application/Storage → Cookies → `https://www.roblox.com`
@@ -85,6 +86,29 @@ Options:
 
 - Max price (your choice)
 - Max pages (more pages = more of the marketplace)
+
+---
+
+## 4) Spending analyzer
+
+Shows how much Robux you’ve spent from purchase history, splits it by category, and estimates **EUR / CZK** (and USD) using a Robux pack rate + live exchange rates.
+
+Windows: double-click `run_spending.bat`
+
+```bash
+python robux_spending_analyzer.py
+```
+
+Flow:
+
+1. Paste cookie
+2. Pick a Robux pack rate (affects money estimate)
+3. Click **Analyze spending**
+
+Notes:
+
+- Uses Roblox purchase transaction history (may not include your entire lifetime)
+- Money values are estimates, not exact bank receipts
 
 ---
 
