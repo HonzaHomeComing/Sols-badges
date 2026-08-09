@@ -43,5 +43,7 @@ Treat it like a password. Do not share it.
 ## Notes
 
 - Pressing Agree asks one more yes/no confirm
+- Deletes run in parallel (default 12 at once) — drag **Speed** higher if you want it faster
+- It only slows down when Roblox actually rate-limits (`429`)
 - Cancelling stops the current scan/delete
 - This only affects the account from your cookie

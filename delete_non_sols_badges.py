@@ -18,6 +18,7 @@ import sys
 import threading
 import time
 import tkinter as tk
+from concurrent.futures import ThreadPoolExecutor, as_completed
 from tkinter import messagebox, ttk
 from typing import Any, Callable
 
@@ -29,33 +30,63 @@ BADGES_BASE = "https://badges.roblox.com"
 AUTH_PROBE_URL = "https://auth.roblox.com/v2/logout"
 USERS_URL = "https://users.roblox.com/v1/users/authenticated"
 
+# Parallel deletes — closer to how the browser fires requests.
+DEFAULT_DELETE_WORKERS = 12
+
 LogFn = Callable[[str], None]
 
 
 class RobloxSession:
+    """Cookie-authenticated Roblox client with per-thread sessions for parallel deletes."""
+
     def __init__(self, cookie: str, log: LogFn | None = None) -> None:
         self.log = log or (lambda _msg: None)
-        self.session = requests.Session()
-        self.session.cookies[".ROBLOSECURITY"] = cookie
-        self.session.headers.update(
-            {
-                "User-Agent": "SolsBadgesCleanup/1.0",
-                "Accept": "application/json",
-            }
-        )
+        self.cookie = cookie
+        self._csrf_lock = threading.Lock()
+        self._csrf_token = ""
+        self._local = threading.local()
+        self._base_headers = {
+            "User-Agent": (
+                "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                "AppleWebKit/537.36 (KHTML, like Gecko) "
+                "Chrome/127.0.0.0 Safari/537.36"
+            ),
+            "Accept": "application/json, text/plain, */*",
+            "Origin": "https://www.roblox.com",
+            "Referer": "https://www.roblox.com/",
+        }
         self._ensure_csrf()
 
+    def _new_session(self) -> requests.Session:
+        session = requests.Session()
+        session.cookies[".ROBLOSECURITY"] = self.cookie
+        session.headers.update(self._base_headers)
+        if self._csrf_token:
+            session.headers["X-CSRF-TOKEN"] = self._csrf_token
+        return session
+
+    def _session(self) -> requests.Session:
+        session = getattr(self._local, "session", None)
+        if session is None:
+            session = self._new_session()
+            self._local.session = session
+        elif self._csrf_token and session.headers.get("X-CSRF-TOKEN") != self._csrf_token:
+            session.headers["X-CSRF-TOKEN"] = self._csrf_token
+        return session
+
     def _ensure_csrf(self) -> None:
-        response = self.session.post(AUTH_PROBE_URL)
+        response = self._session().post(AUTH_PROBE_URL, timeout=30)
         token = response.headers.get("x-csrf-token")
         if not token:
             raise RuntimeError(
                 "Could not obtain X-CSRF-TOKEN. Check that ROBLOSECURITY is valid."
             )
-        self.session.headers["X-CSRF-TOKEN"] = token
+        with self._csrf_lock:
+            self._csrf_token = token
+        self._session().headers["X-CSRF-TOKEN"] = token
 
     def get_authenticated_user_id(self) -> int:
-        response = self.session.get(USERS_URL)
+        response = self.request("GET", USERS_URL)
         if response.status_code != 200:
             raise RuntimeError(
                 f"Failed to resolve authenticated user ({response.status_code}): "
@@ -68,24 +99,34 @@ class RobloxSession:
         method: str,
         url: str,
         *,
-        retries: int = 3,
+        retries: int = 8,
         **kwargs: Any,
     ) -> requests.Response:
-        response = self.session.request(method, url, **kwargs)
+        # Go as fast as Roblox allows; only slow down when we actually get 429.
+        response = self._session().request(method, url, timeout=30, **kwargs)
         for attempt in range(retries):
             if response.status_code == 403 and "x-csrf-token" in response.headers:
-                self.session.headers["X-CSRF-TOKEN"] = response.headers["x-csrf-token"]
-                response = self.session.request(method, url, **kwargs)
+                token = response.headers["x-csrf-token"]
+                with self._csrf_lock:
+                    self._csrf_token = token
+                self._session().headers["X-CSRF-TOKEN"] = token
+                response = self._session().request(method, url, timeout=30, **kwargs)
                 continue
 
-            if response.status_code == 429:
-                wait = 2 ** attempt
-                self.log(f"Rate limited. Waiting {wait}s...")
-                time.sleep(wait)
-                response = self.session.request(method, url, **kwargs)
-                continue
+            if response.status_code != 429:
+                return response
 
-            return response
+            retry_after = response.headers.get("Retry-After")
+            try:
+                wait = (
+                    float(retry_after) if retry_after else min(0.35 * (2**attempt), 5.0)
+                )
+            except ValueError:
+                wait = min(0.35 * (2**attempt), 5.0)
+
+            self.log(f"Rate limited. Waiting {wait:.1f}s...")
+            time.sleep(wait)
+            response = self._session().request(method, url, timeout=30, **kwargs)
 
         return response
 
@@ -140,17 +181,73 @@ def fetch_all_badges(
     return badges
 
 
-def delete_badge(client: RobloxSession, badge_id: int, log: LogFn | None = None) -> bool:
-    log = log or (lambda _msg: None)
+def delete_badge(client: RobloxSession, badge_id: int) -> tuple[bool, str]:
     response = client.request("DELETE", f"{BADGES_BASE}/v1/user/badges/{badge_id}")
     if response.status_code == 200:
-        return True
+        return True, ""
+    return False, f"{response.status_code}: {response.text}"
 
-    log(
-        f"Failed to delete badge {badge_id} "
-        f"({response.status_code}): {response.text}"
-    )
-    return False
+
+def delete_badges_fast(
+    client: RobloxSession,
+    badges: list[dict[str, Any]],
+    *,
+    workers: int = DEFAULT_DELETE_WORKERS,
+    should_cancel: Callable[[], bool] | None = None,
+    on_progress: Callable[[int, int, int, str], None] | None = None,
+) -> tuple[int, int, list[dict[str, Any]]]:
+    """Delete badges concurrently. Returns (deleted, failed, still_pending)."""
+    should_cancel = should_cancel or (lambda: False)
+    on_progress = on_progress or (lambda *_args: None)
+
+    deleted = 0
+    failed = 0
+    pending: list[dict[str, Any]] = []
+    done = 0
+    lock = threading.Lock()
+    cancel_requested = False
+
+    def one(badge: dict[str, Any]) -> tuple[dict[str, Any], bool, str]:
+        if should_cancel():
+            return badge, False, "cancelled"
+        badge_id = int(badge["id"])
+        ok, err = delete_badge(client, badge_id)
+        return badge, ok, err
+
+    with ThreadPoolExecutor(max_workers=max(1, workers)) as pool:
+        futures = [pool.submit(one, badge) for badge in badges]
+
+        for future in as_completed(futures):
+            badge, ok, err = future.result()
+            with lock:
+                if err == "cancelled" or should_cancel():
+                    cancel_requested = True
+                    pending.append(badge)
+                    continue
+
+                done += 1
+                if ok:
+                    deleted += 1
+                    latest = str(badge.get("name") or badge["id"])
+                else:
+                    failed += 1
+                    pending.append(badge)
+                    latest = f"FAILED {badge.get('name')}: {err}"
+                on_progress(done, deleted, failed, latest)
+
+    if cancel_requested:
+        # De-dupe pending while preserving order as much as possible.
+        seen: set[int] = set()
+        unique_pending: list[dict[str, Any]] = []
+        for badge in pending:
+            badge_id = int(badge["id"])
+            if badge_id in seen:
+                continue
+            seen.add(badge_id)
+            unique_pending.append(badge)
+        pending = unique_pending
+
+    return deleted, failed, pending
 
 
 def split_badges(
@@ -236,6 +333,22 @@ class BadgeCleanerApp(tk.Tk):
         )
         self.cancel_btn.pack(side=tk.LEFT, padx=(8, 0))
 
+        speed_row = ttk.Frame(root)
+        speed_row.pack(fill=tk.X, pady=(0, 8))
+        ttk.Label(speed_row, text="Speed (parallel deletes)").pack(side=tk.LEFT)
+        self.workers_var = tk.IntVar(value=DEFAULT_DELETE_WORKERS)
+        self.workers_label = ttk.Label(speed_row, text=str(DEFAULT_DELETE_WORKERS), width=3)
+        self.workers_scale = ttk.Scale(
+            speed_row,
+            from_=1,
+            to=24,
+            orient=tk.HORIZONTAL,
+        )
+        self.workers_scale.set(DEFAULT_DELETE_WORKERS)
+        self.workers_scale.configure(command=self._on_workers_slide)
+        self.workers_scale.pack(side=tk.LEFT, fill=tk.X, expand=True, padx=(8, 8))
+        self.workers_label.pack(side=tk.LEFT)
+
         self.summary_var = tk.StringVar(
             value="Paste your cookie, then click Find badges to delete."
         )
@@ -258,6 +371,11 @@ class BadgeCleanerApp(tk.Tk):
 
         self.status_var = tk.StringVar(value="Ready.")
         ttk.Label(root, textvariable=self.status_var).pack(anchor=tk.W)
+
+    def _on_workers_slide(self, _value: str) -> None:
+        workers = max(1, int(round(float(self.workers_scale.get()))))
+        self.workers_var.set(workers)
+        self.workers_label.configure(text=str(workers))
 
     def _toggle_cookie_visibility(self) -> None:
         self.cookie_entry.configure(show="" if self.show_cookie_var.get() else "•")
@@ -361,7 +479,9 @@ class BadgeCleanerApp(tk.Tk):
                         f"{len(remove)} badges."
                     )
                 else:
-                    self._set_status("Nothing to delete. All badges are from Sol's Studio.")
+                    self._set_status(
+                        "Nothing to delete. All badges are from Sol's Studio."
+                    )
             except Exception as exc:  # noqa: BLE001 - show in UI
                 self._set_status(f"Error: {exc}")
                 self.after(0, lambda: messagebox.showerror("Scan failed", str(exc)))
@@ -378,10 +498,12 @@ class BadgeCleanerApp(tk.Tk):
             messagebox.showinfo("Nothing to delete", "Find badges first.")
             return
 
+        workers = max(1, int(self.workers_var.get()))
         confirmed = messagebox.askyesno(
             "Agree to delete?",
             f"Delete these {len(self._remove)} badges?\n\n"
-            f"{len(self._keep)} Sol's Studio badges will stay.\n\n"
+            f"{len(self._keep)} Sol's Studio badges will stay.\n"
+            f"Speed: {workers} parallel deletes.\n\n"
             "This cannot be undone from this app.",
         )
         if not confirmed:
@@ -397,38 +519,53 @@ class BadgeCleanerApp(tk.Tk):
         self._cancel.clear()
         self._set_busy(True)
         self._set_progress(0, len(to_remove))
-        self._set_status(f"Deleting {len(to_remove)} badges...")
+        self._set_status(
+            f"Deleting {len(to_remove)} badges with {workers} parallel requests..."
+        )
 
         def worker() -> None:
-            deleted = 0
-            failed = 0
-            pending: list[dict[str, Any]] = []
+            started = time.time()
+            last_ui = 0.0
             try:
                 client = RobloxSession(cookie, log=self._set_status)
-                for index, badge in enumerate(to_remove, start=1):
-                    if self._cancel.is_set():
-                        pending.extend(to_remove[index - 1 :])
-                        self._set_status("Cancelled during delete.")
-                        break
 
-                    badge_id = int(badge["id"])
-                    ok = delete_badge(client, badge_id, log=self._set_status)
-                    if ok:
-                        deleted += 1
-                        self._set_status(
-                            f"Deleted {deleted}/{len(to_remove)}: {badge.get('name')}"
-                        )
-                    else:
-                        failed += 1
-                        pending.append(badge)
+                def on_progress(
+                    done: int, deleted: int, failed: int, latest: str
+                ) -> None:
+                    nonlocal last_ui
+                    now = time.time()
+                    # Keep UI responsive without flooding it on huge inventories.
+                    if (
+                        done < len(to_remove)
+                        and failed == 0
+                        and now - last_ui < 0.05
+                    ):
+                        return
+                    last_ui = now
+                    self._set_progress(done, len(to_remove))
+                    elapsed = max(now - started, 0.001)
+                    rate = deleted / elapsed
+                    self._set_status(
+                        f"Deleted {deleted}/{len(to_remove)} "
+                        f"({rate:.1f}/s, failed {failed}) · {latest}"
+                    )
 
-                    self._set_progress(index, len(to_remove))
-                    time.sleep(0.15)
+                deleted, failed, pending = delete_badges_fast(
+                    client,
+                    to_remove,
+                    workers=workers,
+                    should_cancel=self._cancel.is_set,
+                    on_progress=on_progress,
+                )
+
+                if self._cancel.is_set():
+                    self._set_status("Cancelled during delete.")
 
                 self._remove = pending
                 self._fill_badge_list(pending)
+                elapsed = time.time() - started
                 self._set_summary(
-                    f"Done. Deleted {deleted}. Failed {failed}. "
+                    f"Done in {elapsed:.1f}s. Deleted {deleted}. Failed {failed}. "
                     f"Kept {keep_count} Sol's Studio badges."
                 )
                 self._set_status("Finished.")
@@ -446,7 +583,7 @@ class BadgeCleanerApp(tk.Tk):
                         0,
                         lambda: messagebox.showinfo(
                             "Done",
-                            f"Deleted {deleted} badges.\n"
+                            f"Deleted {deleted} badges in {elapsed:.1f}s.\n"
                             f"Kept {keep_count} Sol's Studio badges.",
                         ),
                     )
@@ -486,6 +623,12 @@ def parse_args() -> argparse.Namespace:
         "--yes",
         action="store_true",
         help="CLI only: skip confirmation prompt when deleting.",
+    )
+    parser.add_argument(
+        "--workers",
+        type=int,
+        default=DEFAULT_DELETE_WORKERS,
+        help=f"CLI only: parallel delete workers (default {DEFAULT_DELETE_WORKERS}).",
     )
     return parser.parse_args()
 
@@ -540,26 +683,37 @@ def run_cli(args: argparse.Namespace) -> int:
             log("Aborted.")
             return 0
 
-    deleted = 0
-    failed = 0
-    for index, badge in enumerate(remove, start=1):
-        badge_id = int(badge["id"])
-        ok = delete_badge(client, badge_id, log=log)
-        if ok:
-            deleted += 1
-            log(f"[{index}/{len(remove)}] Deleted {badge_id}: {badge.get('name')}")
-        else:
-            failed += 1
-        time.sleep(0.15)
-
-    log(f"\nDone. Deleted {deleted}, failed {failed}, kept {len(keep)}.")
+    started = time.time()
+    deleted, failed, _pending = delete_badges_fast(
+        client,
+        remove,
+        workers=max(1, args.workers),
+        on_progress=lambda done, deleted_count, failed_count, latest: log(
+            f"[{done}/{len(remove)}] deleted={deleted_count} failed={failed_count} · {latest}"
+        ),
+    )
+    elapsed = time.time() - started
+    log(
+        f"\nDone in {elapsed:.1f}s. Deleted {deleted}, failed {failed}, kept {len(keep)}."
+    )
     return 0 if failed == 0 else 2
 
 
 def main() -> int:
     args = parse_args()
-    if args.cli or args.delete or args.yes or args.user_id is not None:
-        if not args.cli and (args.delete or args.yes or args.user_id is not None):
+    if (
+        args.cli
+        or args.delete
+        or args.yes
+        or args.user_id is not None
+        or args.workers != DEFAULT_DELETE_WORKERS
+    ):
+        if not args.cli and (
+            args.delete
+            or args.yes
+            or args.user_id is not None
+            or args.workers != DEFAULT_DELETE_WORKERS
+        ):
             args.cli = True
         return run_cli(args)
 
