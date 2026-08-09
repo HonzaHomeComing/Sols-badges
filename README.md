@@ -4,11 +4,12 @@ Windowed Roblox tools:
 
 1. **Badge cleaner** — keep Sol's Studio badges, delete the rest
 2. **Free item claimer** — scan free catalog items and claim them
+3. **Limited deals browser** — browse limiteds priced 0–50 R$ with previews
 
 ## Setup
 
 ```bash
-pip install requests python-dotenv
+pip install requests python-dotenv Pillow
 ```
 
 Or:
@@ -18,6 +19,8 @@ pip install -r requirements.txt
 ```
 
 ## Cookie
+
+Needed for badge cleaner + free item claimer (not required for the limited deals browser):
 
 1. Log into [roblox.com](https://www.roblox.com)
 2. DevTools → Application/Storage → Cookies → `https://www.roblox.com`
@@ -57,27 +60,35 @@ python claim_free_items.py
 
 Flow: paste cookie → **Find free items** → review list → **Agree — claim listed items**
 
-Options in the window:
+---
 
-- **Skip already owned**
-- **Include classic image shirts/pants** (off by default)
-- **Roblox official only** (off by default — leave off for community UGC)
-- **Max scan pages** (120 items per page)
-- **Speed** parallel claims
+## 3) Limited deals browser
 
-CLI example:
+Scans the marketplace for **limited / Limited U** items priced **0–50 Robux**, shows big thumbnails in the app, and opens the item in **Chrome** when you click it.
+
+No cookie needed.
+
+Windows: double-click `run_limited_deals.bat`
 
 ```bash
-python claim_free_items.py --cli --claim --yes
-python claim_free_items.py --cli --max-pages 100 --claim
-python claim_free_items.py --cli --include-classic-shirts --claim
+python limited_deals_browser.py
 ```
+
+Flow:
+
+1. Click **Scan marketplace**
+2. Browse the large preview grid
+3. Click any item → opens in Chrome
+
+Options:
+
+- Max price (0–50)
+- Max pages (more pages = more of the marketplace)
 
 ---
 
 ## Notes
 
-- Agree asks one more yes/no confirm
-- Tools only affect the account from your cookie
+- Agree asks one more yes/no confirm (claimer / badge apps)
 - Roblox may rate-limit; the apps retry automatically
 - Automating catalog actions can break Roblox TOS — use at your own risk
