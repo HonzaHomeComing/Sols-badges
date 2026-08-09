@@ -78,19 +78,39 @@ def open_in_chrome(url: str) -> None:
     webbrowser.open(url)
 
 
+def _int_or_none(value: Any) -> int | None:
+    if value is None:
+        return None
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
 def effective_price(item: dict[str, Any]) -> int | None:
+    """Best current buy price. Free claimable items are 0 (and get skipped)."""
     status = str(item.get("priceStatus") or "").strip().lower()
-    if status == "free":
+    price = _int_or_none(item.get("price"))
+    lowest = _int_or_none(item.get("lowestPrice"))
+    resale = _int_or_none(item.get("lowestResalePrice"))
+    units = _int_or_none(item.get("unitsAvailableForConsumption"))
+    total_qty = _int_or_none(item.get("totalQuantity")) or 0
+
+    # Still freely claimable / listed as Free with stock left.
+    if status == "free" or price == 0:
+        still_free = status == "free" and (
+            units is None or units > 0 or total_qty == 0
+        )
+        if still_free or (price == 0 and status == "free"):
+            return 0
+        # Sold-out free limited: use resale if available.
+        if resale is not None and resale > 0:
+            return resale
         return 0
 
-    for key in ("price", "lowestPrice", "lowestResalePrice"):
-        value = item.get(key)
-        if value is None:
-            continue
-        try:
-            return int(value)
-        except (TypeError, ValueError):
-            continue
+    for value in (price, lowest, resale):
+        if value is not None and value > 0:
+            return value
     return None
 
 
@@ -99,21 +119,6 @@ def is_cheap_limited(item: dict[str, Any], max_price: int) -> bool:
     # Skip freebies; only show paid limiteds in the 1..max_price range.
     if price is None or price < 1 or price > max_price:
         return False
-
-    restrictions = set(item.get("itemRestrictions") or [])
-    limited_markers = {"Collectible", "Limited", "LimitedUnique"}
-    if not (restrictions & limited_markers) and not item.get("collectibleItemId"):
-        # SalesTypeFilter=2 should already be limiteds, but keep a soft check.
-        pass
-
-    # Skip truly unavailable "No Resellers" with no buyable price.
-    status = str(item.get("priceStatus") or "")
-    if status == "No Resellers" and item.get("price") is None and price > 0:
-        # still allow if lowestResalePrice was used as effective price
-        pass
-    if status == "No Resellers" and effective_price(item) is None:
-        return False
-
     return True
 
 
@@ -149,8 +154,10 @@ def scan_limited_deals(
             break
 
         params: list[tuple[str, str | int]] = [
+            # Keep MinPrice=0 in the API (MinPrice=1 returns empty from Roblox),
+            # then skip free items in is_cheap_limited().
             ("MaxPrice", max_price),
-            ("MinPrice", 1),  # skip free items
+            ("MinPrice", 0),
             ("limit", 120),
             ("SortType", 3),
             ("SalesTypeFilter", 2),  # Limited / Limited U / collectibles
