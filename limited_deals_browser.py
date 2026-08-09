@@ -88,24 +88,17 @@ def _int_or_none(value: Any) -> int | None:
 
 
 def effective_price(item: dict[str, Any]) -> int | None:
-    """Best current buy price. Free claimable items are 0 (and get skipped)."""
+    """Best current buy price. Free-listed items are 0 (and get skipped)."""
     status = str(item.get("priceStatus") or "").strip().lower()
+    # User asked to skip free items entirely.
+    if status == "free":
+        return 0
+
     price = _int_or_none(item.get("price"))
     lowest = _int_or_none(item.get("lowestPrice"))
     resale = _int_or_none(item.get("lowestResalePrice"))
-    units = _int_or_none(item.get("unitsAvailableForConsumption"))
-    total_qty = _int_or_none(item.get("totalQuantity")) or 0
 
-    # Still freely claimable / listed as Free with stock left.
-    if status == "free" or price == 0:
-        still_free = status == "free" and (
-            units is None or units > 0 or total_qty == 0
-        )
-        if still_free or (price == 0 and status == "free"):
-            return 0
-        # Sold-out free limited: use resale if available.
-        if resale is not None and resale > 0:
-            return resale
+    if price == 0 and (resale is None or resale <= 0):
         return 0
 
     for value in (price, lowest, resale):
