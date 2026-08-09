@@ -1,6 +1,6 @@
 # Sols-badges
 
-Python helper that removes Roblox badges from your inventory **except** badges created by the **Sol's Studio** group (`8509669`).
+Windowed Python helper that removes Roblox badges from your inventory **except** badges created by the **Sol's Studio** group (`8509669`).
 
 ## How it works
 
@@ -8,18 +8,20 @@ Python helper that removes Roblox badges from your inventory **except** badges c
 2. Keeps badges whose `creator` is group `Sol's Studio`
 3. Deletes the rest via `DELETE /v1/user/badges/{badgeId}`
 
-Dry-run is the default, so you can preview what would be removed before anything is deleted.
-
 ## Setup
 
 ```bash
-python3 -m venv .venv
+python -m venv .venv
+# Windows:
+.venv\Scripts\activate
+# macOS / Linux:
 source .venv/bin/activate
+
 pip install -r requirements.txt
 cp .env.example .env
 ```
 
-Edit `.env` and set `ROBLOSECURITY` to your Roblox cookie value.
+Optional: put `ROBLOSECURITY` in `.env` so the window pre-fills it.
 
 ### Getting `.ROBLOSECURITY`
 
@@ -29,34 +31,31 @@ Edit `.env` and set `ROBLOSECURITY` to your Roblox cookie value.
 
 Treat that cookie like a password. Do not share it or commit it.
 
-## Usage
+## Usage (window)
 
-Preview only (no deletions):
+Double-click `run.bat` on Windows, or:
 
 ```bash
 python delete_non_sols_badges.py
 ```
 
-Delete non–Sol's Studio badges (asks for confirmation):
+In the window:
+
+1. Paste your `.ROBLOSECURITY` cookie
+2. Click **Scan badges** to preview what will be kept/removed
+3. Click **Delete non–Sol's Studio** to remove the rest (asks for confirmation)
+
+## Usage (terminal)
 
 ```bash
-python delete_non_sols_badges.py --delete
-```
-
-Skip the confirmation prompt:
-
-```bash
-python delete_non_sols_badges.py --delete --yes
-```
-
-Optional explicit user ID:
-
-```bash
-python delete_non_sols_badges.py --user-id 123456789 --delete
+python delete_non_sols_badges.py --cli
+python delete_non_sols_badges.py --cli --delete
+python delete_non_sols_badges.py --cli --delete --yes
 ```
 
 ## Notes
 
+- Requires a normal Python install with Tk support (included with most Windows Python installs).
 - Deleted badges leave your inventory. You can usually re-earn them by completing the requirements again in-game.
-- Roblox may rate-limit large cleanups; the script retries on `429` and pauses briefly between deletes.
+- Roblox may rate-limit large cleanups; the app retries on `429` and pauses briefly between deletes.
 - This only affects **your** authenticated account.
