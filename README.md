@@ -4,7 +4,7 @@ Windowed Roblox tools:
 
 1. **Badge cleaner** — keep Sol's Studio badges, delete the rest
 2. **Free item claimer** — scan free catalog items and claim them
-3. **Limited deals browser** — browse limiteds priced 0–50 R$ with previews
+3. **Limited deals browser** — browse limiteds by your max price with previews
 
 ## Setup
 
@@ -64,7 +64,7 @@ Flow: paste cookie → **Find free items** → review list → **Agree — claim
 
 ## 3) Limited deals browser
 
-Scans the marketplace for **limited / Limited U** items priced **1–50 Robux** (skips free), shows big thumbnails in the app, and opens the item in **Chrome** when you click it.
+Scans the marketplace for **limited / Limited U** items from **1 R$ up to whatever max price you set** (skips free), shows big thumbnails in the app, and opens the item in **Chrome** when you click it.
 
 No cookie needed.
 
@@ -76,13 +76,14 @@ python limited_deals_browser.py
 
 Flow:
 
-1. Click **Scan marketplace**
-2. Browse the large preview grid
-3. Click any item → opens in Chrome
+1. Set your **Max price** (any amount)
+2. Click **Scan marketplace**
+3. Browse the large preview grid
+4. Click any item → opens in Chrome
 
 Options:
 
-- Max price (0–50)
+- Max price (your choice)
 - Max pages (more pages = more of the marketplace)
 
 ---
