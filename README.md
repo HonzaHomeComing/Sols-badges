@@ -10,7 +10,7 @@ Windowed Roblox tools:
 ## Setup
 
 ```bash
-pip install requests python-dotenv Pillow
+pip install requests python-dotenv Pillow matplotlib
 ```
 
 Or:
@@ -91,7 +91,7 @@ Options:
 
 ## 4) Spending analyzer
 
-Shows how much Robux you’ve spent from purchase history, splits it by category, and estimates **EUR / CZK** (and USD) using a Robux pack rate + live exchange rates.
+Shows how much Robux you’ve spent from purchase history, splits it by category, estimates **EUR / CZK** (and USD), and graphs **when you spent the most**.
 
 Windows: double-click `run_spending.bat`
 
@@ -104,11 +104,13 @@ Flow:
 1. Paste cookie
 2. Pick a Robux pack rate (affects money estimate)
 3. Click **Analyze spending**
+4. Switch graph range: **1 day / 7 days / 30 days / 1 year / 10 years / Custom**
 
 Notes:
 
 - Uses Roblox purchase transaction history (may not include your entire lifetime)
 - Money values are estimates, not exact bank receipts
+- Peak bar on the graph is highlighted in orange
 
 ---
 
