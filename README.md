@@ -47,6 +47,8 @@ Finds free (0 Robux) **UGC 3D items** from everyone (hats, hair, accessories, Li
 
 Skips classic 2D image shirts/pants/t-shirts by default.
 
+Note: a lot of free Limited U items are **experience-only**. The app will still list in-stock ones and try to claim them, but Roblox may reject purchases that must be taken inside a game.
+
 Windows: double-click `run_free_items.bat`
 
 ```bash

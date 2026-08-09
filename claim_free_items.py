@@ -790,9 +790,10 @@ class FreeItemClaimerApp(tk.Tk):
         workers = max(1, int(self.workers_var.get()))
         if not messagebox.askyesno(
             "Agree to claim?",
-            f"Claim these {len(self._items)} free items?\n\n"
+            f"Claim these {len(self._items)} free UGC items?\n\n"
             f"Speed: {workers} parallel claims.\n"
-            "Only free (0 Robux) items will be purchased.",
+            "Only free (0 Robux) items will be purchased.\n\n"
+            "Note: some Limited U freebies are experience-only and may fail here.",
         ):
             return
 
