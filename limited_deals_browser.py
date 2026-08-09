@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Browse cheap Roblox limiteds (1–50 Robux) with in-app previews.
+"""Browse cheap Roblox limiteds with in-app previews.
 
 - Scans marketplace limited / Limited U items
 - Skips free (0 R$) items
+- Max price is user-chosen (not capped at 50)
 - Shows large thumbnails in the window
 - Click an item to open it in Google Chrome
 """
@@ -30,6 +31,9 @@ CATALOG_PAGE = "https://www.roblox.com/catalog/{asset_id}/"
 
 DEFAULT_MAX_PRICE = 50
 DEFAULT_MAX_PAGES = 25
+# Soft UI limits only — not marketplace rules.
+SPIN_MAX_PRICE = 10_000_000
+SPIN_MAX_PAGES = 10_000
 THUMB_SIZE = 200
 CARD_PAD = 10
 GRID_COLS = 4
@@ -247,7 +251,7 @@ def download_image(url: str) -> Image.Image | None:
 class LimitedDealsApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
-        self.title("Roblox Limited Deals Browser (1–50 R$)")
+        self.title("Roblox Limited Deals Browser")
         self.geometry("1280x860")
         self.minsize(1100, 720)
 
@@ -271,7 +275,7 @@ class LimitedDealsApp(tk.Tk):
         ).pack(anchor=tk.W)
         ttk.Label(
             root,
-            text="Scans marketplace limiteds priced 1–50 Robux (skips free) · click any item to open it in Chrome",
+            text="Scans marketplace limiteds from 1 R$ up to your max price (skips free) · click any item to open it in Chrome",
         ).pack(anchor=tk.W, pady=(2, 12))
 
         controls = ttk.Frame(root)
@@ -282,8 +286,8 @@ class LimitedDealsApp(tk.Tk):
         ttk.Spinbox(
             controls,
             from_=1,
-            to=50,
-            width=6,
+            to=SPIN_MAX_PRICE,
+            width=10,
             textvariable=self.max_price_var,
         ).pack(side=tk.LEFT, padx=(6, 16))
 
@@ -292,8 +296,8 @@ class LimitedDealsApp(tk.Tk):
         ttk.Spinbox(
             controls,
             from_=1,
-            to=200,
-            width=6,
+            to=SPIN_MAX_PAGES,
+            width=8,
             textvariable=self.max_pages_var,
         ).pack(side=tk.LEFT, padx=(6, 16))
 
@@ -388,9 +392,10 @@ class LimitedDealsApp(tk.Tk):
             messagebox.showerror("Invalid input", "Max price and pages must be numbers.")
             return
 
-        max_price = max(1, min(50, max_price))
-        max_pages = max(1, max_pages)
+        max_price = max(1, min(SPIN_MAX_PRICE, max_price))
+        max_pages = max(1, min(SPIN_MAX_PAGES, max_pages))
         self.max_price_var.set(max_price)
+        self.max_pages_var.set(max_pages)
 
         self._cancel.clear()
         self._set_busy(True)
