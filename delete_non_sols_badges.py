@@ -1,10 +1,13 @@
 #!/usr/bin/env python3
 """Delete Roblox badges that were not created by Sol's Studio.
 
-Keeps badges whose creator is the Sol's Studio group (ID 8509669).
-Requires your .ROBLOSECURITY cookie for authenticated delete calls.
+Window flow:
+1. Paste your .ROBLOSECURITY cookie
+2. Click Find badges
+3. Review the full list of badges that will be deleted
+4. Press Agree to delete them
 
-Launches a desktop window by default. Use --cli for the terminal interface.
+Sol's Studio badges (group 8509669) are kept.
 """
 
 from __future__ import annotations
@@ -15,7 +18,7 @@ import sys
 import threading
 import time
 import tkinter as tk
-from tkinter import messagebox, scrolledtext, ttk
+from tkinter import messagebox, ttk
 from typing import Any, Callable
 
 import requests
@@ -128,7 +131,7 @@ def fetch_all_badges(
         page_data = payload.get("data") or []
         badges.extend(page_data)
         page += 1
-        log(f"Fetched page {page} ({len(page_data)} badges, {len(badges)} total).")
+        log(f"Fetched page {page} ({len(badges)} badges so far)...")
 
         cursor = payload.get("nextPageCursor")
         if not cursor:
@@ -158,18 +161,18 @@ def split_badges(
     return keep, remove
 
 
-def format_badge_line(badge: dict[str, Any], prefix: str = "-") -> str:
+def badge_list_label(badge: dict[str, Any]) -> str:
     creator = badge.get("creator") or {}
-    creator_label = f"{creator.get('type')}:{creator.get('name') or creator.get('id')}"
-    return f"{prefix} {badge['id']}: {badge.get('name')} ({creator_label})"
+    creator_name = creator.get("name") or creator.get("id") or "unknown"
+    return f"{badge.get('name')}  |  by {creator_name}  |  id {badge['id']}"
 
 
 class BadgeCleanerApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
         self.title("Sol's Studio Badge Cleaner")
-        self.geometry("760x620")
-        self.minsize(640, 520)
+        self.geometry("820x640")
+        self.minsize(700, 560)
 
         self._worker: threading.Thread | None = None
         self._cancel = threading.Event()
@@ -182,53 +185,51 @@ class BadgeCleanerApp(tk.Tk):
         self.protocol("WM_DELETE_WINDOW", self._on_close)
 
     def _build_ui(self) -> None:
-        root = ttk.Frame(self, padding=12)
+        root = ttk.Frame(self, padding=14)
         root.pack(fill=tk.BOTH, expand=True)
 
-        header = ttk.Label(
+        ttk.Label(
             root,
-            text="Keep Sol's Studio badges · delete the rest",
+            text="1) Paste cookie  →  2) See badges to delete  →  3) Press Agree",
             font=("Segoe UI", 12, "bold"),
-        )
-        header.pack(anchor=tk.W, pady=(0, 8))
+        ).pack(anchor=tk.W)
 
-        form = ttk.Frame(root)
-        form.pack(fill=tk.X)
+        ttk.Label(
+            root,
+            text="Keeps badges from Sol's Studio. Deletes every other badge.",
+        ).pack(anchor=tk.W, pady=(2, 12))
 
-        ttk.Label(form, text=".ROBLOSECURITY cookie").grid(row=0, column=0, sticky=tk.W)
+        ttk.Label(root, text="Your .ROBLOSECURITY cookie").pack(anchor=tk.W)
+        cookie_row = ttk.Frame(root)
+        cookie_row.pack(fill=tk.X, pady=(4, 8))
+
         self.cookie_var = tk.StringVar(value=os.getenv("ROBLOSECURITY", ""))
-        self.cookie_entry = ttk.Entry(form, textvariable=self.cookie_var, show="•")
-        self.cookie_entry.grid(row=1, column=0, columnspan=3, sticky=tk.EW, pady=(2, 8))
-
-        ttk.Label(form, text="User ID (optional)").grid(row=2, column=0, sticky=tk.W)
-        self.user_id_var = tk.StringVar(value=os.getenv("USER_ID", ""))
-        ttk.Entry(form, textvariable=self.user_id_var, width=24).grid(
-            row=3, column=0, sticky=tk.W, pady=(2, 8)
-        )
+        self.cookie_entry = ttk.Entry(cookie_row, textvariable=self.cookie_var, show="•")
+        self.cookie_entry.pack(side=tk.LEFT, fill=tk.X, expand=True)
 
         self.show_cookie_var = tk.BooleanVar(value=False)
         ttk.Checkbutton(
-            form,
-            text="Show cookie",
+            cookie_row,
+            text="Show",
             variable=self.show_cookie_var,
             command=self._toggle_cookie_visibility,
-        ).grid(row=3, column=1, sticky=tk.W, padx=(12, 0))
-
-        form.columnconfigure(0, weight=1)
+        ).pack(side=tk.LEFT, padx=(8, 0))
 
         buttons = ttk.Frame(root)
-        buttons.pack(fill=tk.X, pady=(4, 8))
+        buttons.pack(fill=tk.X, pady=(0, 8))
 
-        self.scan_btn = ttk.Button(buttons, text="Scan badges", command=self._start_scan)
-        self.scan_btn.pack(side=tk.LEFT)
+        self.find_btn = ttk.Button(
+            buttons, text="Find badges to delete", command=self._start_scan
+        )
+        self.find_btn.pack(side=tk.LEFT)
 
-        self.delete_btn = ttk.Button(
+        self.agree_btn = ttk.Button(
             buttons,
-            text="Delete non–Sol's Studio",
+            text="Agree — delete listed badges",
             command=self._start_delete,
             state=tk.DISABLED,
         )
-        self.delete_btn.pack(side=tk.LEFT, padx=(8, 0))
+        self.agree_btn.pack(side=tk.LEFT, padx=(8, 0))
 
         self.cancel_btn = ttk.Button(
             buttons, text="Cancel", command=self._request_cancel, state=tk.DISABLED
@@ -236,47 +237,42 @@ class BadgeCleanerApp(tk.Tk):
         self.cancel_btn.pack(side=tk.LEFT, padx=(8, 0))
 
         self.summary_var = tk.StringVar(
-            value=f"Keeping creator group: Sol's Studio ({SOLS_STUDIO_GROUP_ID})"
+            value="Paste your cookie, then click Find badges to delete."
         )
         ttk.Label(root, textvariable=self.summary_var).pack(anchor=tk.W, pady=(0, 4))
 
         self.progress = ttk.Progressbar(root, mode="determinate")
         self.progress.pack(fill=tk.X, pady=(0, 8))
 
-        ttk.Label(root, text="Log").pack(anchor=tk.W)
-        self.log_box = scrolledtext.ScrolledText(root, height=22, wrap=tk.WORD)
-        self.log_box.pack(fill=tk.BOTH, expand=True, pady=(2, 0))
-        self.log_box.configure(state=tk.DISABLED)
+        ttk.Label(root, text="Badges that WILL be deleted").pack(anchor=tk.W)
+        list_frame = ttk.Frame(root)
+        list_frame.pack(fill=tk.BOTH, expand=True, pady=(4, 8))
 
-        tip = ttk.Label(
-            root,
-            text="Tip: Scan first to preview. Delete only runs after a scan.",
-            foreground="#555555",
+        self.badge_list = tk.Listbox(list_frame, activestyle="none")
+        scrollbar = ttk.Scrollbar(
+            list_frame, orient=tk.VERTICAL, command=self.badge_list.yview
         )
-        tip.pack(anchor=tk.W, pady=(8, 0))
+        self.badge_list.configure(yscrollcommand=scrollbar.set)
+        self.badge_list.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
+        scrollbar.pack(side=tk.RIGHT, fill=tk.Y)
+
+        self.status_var = tk.StringVar(value="Ready.")
+        ttk.Label(root, textvariable=self.status_var).pack(anchor=tk.W)
 
     def _toggle_cookie_visibility(self) -> None:
         self.cookie_entry.configure(show="" if self.show_cookie_var.get() else "•")
 
     def _set_busy(self, busy: bool) -> None:
         self._busy = busy
-        self.scan_btn.configure(state=tk.DISABLED if busy else tk.NORMAL)
+        self.find_btn.configure(state=tk.DISABLED if busy else tk.NORMAL)
         self.cancel_btn.configure(state=tk.NORMAL if busy else tk.DISABLED)
         if busy:
-            self.delete_btn.configure(state=tk.DISABLED)
+            self.agree_btn.configure(state=tk.DISABLED)
         else:
-            self.delete_btn.configure(
-                state=tk.NORMAL if self._remove else tk.DISABLED
-            )
+            self.agree_btn.configure(state=tk.NORMAL if self._remove else tk.DISABLED)
 
-    def log(self, message: str) -> None:
-        def append() -> None:
-            self.log_box.configure(state=tk.NORMAL)
-            self.log_box.insert(tk.END, message + "\n")
-            self.log_box.see(tk.END)
-            self.log_box.configure(state=tk.DISABLED)
-
-        self.after(0, append)
+    def _set_status(self, text: str) -> None:
+        self.after(0, lambda: self.status_var.set(text))
 
     def _set_summary(self, text: str) -> None:
         self.after(0, lambda: self.summary_var.set(text))
@@ -290,28 +286,33 @@ class BadgeCleanerApp(tk.Tk):
 
         self.after(0, update)
 
+    def _clear_badge_list(self) -> None:
+        def clear() -> None:
+            self.badge_list.delete(0, tk.END)
+
+        self.after(0, clear)
+
+    def _fill_badge_list(self, badges: list[dict[str, Any]]) -> None:
+        def fill() -> None:
+            self.badge_list.delete(0, tk.END)
+            for badge in badges:
+                self.badge_list.insert(tk.END, badge_list_label(badge))
+
+        self.after(0, fill)
+
     def _request_cancel(self) -> None:
         self._cancel.set()
-        self.log("Cancel requested...")
+        self._set_status("Cancel requested...")
 
     def _on_close(self) -> None:
         if self._busy:
-            if not messagebox.askyesno(
-                "Quit",
-                "A task is still running. Quit anyway?",
-            ):
+            if not messagebox.askyesno("Quit", "A task is still running. Quit anyway?"):
                 return
             self._cancel.set()
         self.destroy()
 
     def _cookie(self) -> str:
         return self.cookie_var.get().strip().strip('"').strip("'")
-
-    def _optional_user_id(self) -> int | None:
-        raw = self.user_id_var.get().strip()
-        if not raw:
-            return None
-        return int(raw)
 
     def _start_scan(self) -> None:
         if self._busy:
@@ -322,71 +323,48 @@ class BadgeCleanerApp(tk.Tk):
             messagebox.showerror("Missing cookie", "Paste your .ROBLOSECURITY cookie.")
             return
 
-        try:
-            user_id = self._optional_user_id()
-        except ValueError:
-            messagebox.showerror("Invalid user ID", "User ID must be a number.")
-            return
-
         self._cancel.clear()
         self._keep = []
         self._remove = []
+        self._clear_badge_list()
         self._set_busy(True)
         self._set_progress(0, 1)
-        self.log("Starting scan...")
+        self._set_status("Finding badges...")
+        self._set_summary("Loading your badges...")
 
         def worker() -> None:
             try:
-                client = RobloxSession(cookie, log=self.log)
-                resolved_id = user_id or client.get_authenticated_user_id()
-                self.log(f"Scanning badges for user {resolved_id}...")
+                client = RobloxSession(cookie, log=self._set_status)
+                user_id = client.get_authenticated_user_id()
+                self._set_status(f"Signed in as user {user_id}. Scanning badges...")
                 badges = fetch_all_badges(
                     client,
-                    resolved_id,
-                    log=self.log,
+                    user_id,
+                    log=self._set_status,
                     should_cancel=self._cancel.is_set,
                 )
                 keep, remove = split_badges(badges)
                 self._keep = keep
                 self._remove = remove
 
-                self._set_summary(
-                    f"Total {len(badges)} · keep {len(keep)} · remove {len(remove)}"
-                )
+                self._fill_badge_list(remove)
                 self._set_progress(1, 1)
-
-                self.log("")
-                self.log(f"Total badges: {len(badges)}")
-                self.log(f"Keep (Sol's Studio): {len(keep)}")
-                self.log(f"Remove (other creators): {len(remove)}")
-
-                if keep:
-                    self.log("")
-                    self.log("Sample kept badges:")
-                    for badge in keep[:10]:
-                        self.log(format_badge_line(badge, prefix="+"))
-                    if len(keep) > 10:
-                        self.log(f"... and {len(keep) - 10} more")
+                self._set_summary(
+                    f"Will DELETE {len(remove)} badges. "
+                    f"Will KEEP {len(keep)} Sol's Studio badges. "
+                    f"(Total scanned: {len(badges)})"
+                )
 
                 if remove:
-                    self.log("")
-                    self.log("Badges marked for removal:")
-                    for badge in remove[:40]:
-                        self.log(format_badge_line(badge, prefix="-"))
-                    if len(remove) > 40:
-                        self.log(f"... and {len(remove) - 40} more")
+                    self._set_status(
+                        f"Review the list below, then press Agree to delete "
+                        f"{len(remove)} badges."
+                    )
                 else:
-                    self.log("")
-                    self.log("Nothing to delete.")
-
-                self.log("")
-                self.log("Scan complete. Review the list, then click Delete if desired.")
+                    self._set_status("Nothing to delete. All badges are from Sol's Studio.")
             except Exception as exc:  # noqa: BLE001 - show in UI
-                self.log(f"Error: {exc}")
-                self.after(
-                    0,
-                    lambda: messagebox.showerror("Scan failed", str(exc)),
-                )
+                self._set_status(f"Error: {exc}")
+                self.after(0, lambda: messagebox.showerror("Scan failed", str(exc)))
             finally:
                 self.after(0, lambda: self._set_busy(False))
 
@@ -397,13 +375,14 @@ class BadgeCleanerApp(tk.Tk):
         if self._busy:
             return
         if not self._remove:
-            messagebox.showinfo("Nothing to delete", "Scan first, or nothing matched.")
+            messagebox.showinfo("Nothing to delete", "Find badges first.")
             return
 
         confirmed = messagebox.askyesno(
-            "Confirm delete",
-            f"Delete {len(self._remove)} badges that are NOT from Sol's Studio?\n\n"
-            f"{len(self._keep)} Sol's Studio badges will be kept.",
+            "Agree to delete?",
+            f"Delete these {len(self._remove)} badges?\n\n"
+            f"{len(self._keep)} Sol's Studio badges will stay.\n\n"
+            "This cannot be undone from this app.",
         )
         if not confirmed:
             return
@@ -418,28 +397,26 @@ class BadgeCleanerApp(tk.Tk):
         self._cancel.clear()
         self._set_busy(True)
         self._set_progress(0, len(to_remove))
-        self.log("")
-        self.log(f"Deleting {len(to_remove)} badges...")
+        self._set_status(f"Deleting {len(to_remove)} badges...")
 
         def worker() -> None:
             deleted = 0
             failed = 0
             pending: list[dict[str, Any]] = []
             try:
-                client = RobloxSession(cookie, log=self.log)
+                client = RobloxSession(cookie, log=self._set_status)
                 for index, badge in enumerate(to_remove, start=1):
                     if self._cancel.is_set():
                         pending.extend(to_remove[index - 1 :])
-                        self.log("Cancelled during delete.")
+                        self._set_status("Cancelled during delete.")
                         break
 
                     badge_id = int(badge["id"])
-                    ok = delete_badge(client, badge_id, log=self.log)
+                    ok = delete_badge(client, badge_id, log=self._set_status)
                     if ok:
                         deleted += 1
-                        self.log(
-                            f"[{index}/{len(to_remove)}] Deleted {badge_id}: "
-                            f"{badge.get('name')}"
+                        self._set_status(
+                            f"Deleted {deleted}/{len(to_remove)}: {badge.get('name')}"
                         )
                     else:
                         failed += 1
@@ -449,10 +426,13 @@ class BadgeCleanerApp(tk.Tk):
                     time.sleep(0.15)
 
                 self._remove = pending
-                self.log("")
-                self.log(
-                    f"Done. Deleted {deleted}, failed {failed}, kept {keep_count}."
+                self._fill_badge_list(pending)
+                self._set_summary(
+                    f"Done. Deleted {deleted}. Failed {failed}. "
+                    f"Kept {keep_count} Sol's Studio badges."
                 )
+                self._set_status("Finished.")
+
                 if failed:
                     self.after(
                         0,
@@ -465,16 +445,14 @@ class BadgeCleanerApp(tk.Tk):
                     self.after(
                         0,
                         lambda: messagebox.showinfo(
-                            "Finished",
-                            f"Deleted {deleted} badges. Kept {keep_count}.",
+                            "Done",
+                            f"Deleted {deleted} badges.\n"
+                            f"Kept {keep_count} Sol's Studio badges.",
                         ),
                     )
             except Exception as exc:  # noqa: BLE001 - show in UI
-                self.log(f"Error: {exc}")
-                self.after(
-                    0,
-                    lambda: messagebox.showerror("Delete failed", str(exc)),
-                )
+                self._set_status(f"Error: {exc}")
+                self.after(0, lambda: messagebox.showerror("Delete failed", str(exc)))
             finally:
                 self.after(0, lambda: self._set_busy(False))
 
@@ -534,8 +512,6 @@ def run_cli(args: argparse.Namespace) -> int:
         user_id = client.get_authenticated_user_id()
 
     log(f"Scanning badges for user {user_id}...")
-    log(f"Keeping creator group: Sol's Studio ({SOLS_STUDIO_GROUP_ID})")
-
     badges = fetch_all_badges(client, user_id, log=log)
     keep, remove = split_badges(badges)
 
@@ -544,19 +520,10 @@ def run_cli(args: argparse.Namespace) -> int:
     log(f"Keep (Sol's Studio): {len(keep)}")
     log(f"Remove (other creators): {len(remove)}")
 
-    if keep:
-        log("\nSample kept badges:")
-        for badge in keep[:10]:
-            log(format_badge_line(badge, prefix="+"))
-        if len(keep) > 10:
-            log(f"... and {len(keep) - 10} more")
-
     if remove:
-        log("\nSample badges marked for removal:")
-        for badge in remove[:15]:
-            log(format_badge_line(badge, prefix="-"))
-        if len(remove) > 15:
-            log(f"... and {len(remove) - 15} more")
+        log("\nBadges that will be deleted:")
+        for badge in remove:
+            log(f"- {badge_list_label(badge)}")
     else:
         log("\nNothing to delete.")
         return 0
@@ -567,7 +534,7 @@ def run_cli(args: argparse.Namespace) -> int:
 
     if not args.yes:
         answer = input(
-            f"\nDelete {len(remove)} badges that are NOT from Sol's Studio? [y/N] "
+            f"\nAgree to delete {len(remove)} badges that are NOT from Sol's Studio? [y/N] "
         ).strip().lower()
         if answer not in {"y", "yes"}:
             log("Aborted.")
@@ -592,7 +559,6 @@ def run_cli(args: argparse.Namespace) -> int:
 def main() -> int:
     args = parse_args()
     if args.cli or args.delete or args.yes or args.user_id is not None:
-        # If CLI-oriented flags are present, stay in terminal mode.
         if not args.cli and (args.delete or args.yes or args.user_id is not None):
             args.cli = True
         return run_cli(args)
