@@ -64,7 +64,7 @@ Flow: paste cookie → **Find free items** → review list → **Agree — claim
 
 ## 3) Limited deals browser
 
-Scans the marketplace for **limited / Limited U** items priced **0–50 Robux**, shows big thumbnails in the app, and opens the item in **Chrome** when you click it.
+Scans the marketplace for **limited / Limited U** items priced **1–50 Robux** (skips free), shows big thumbnails in the app, and opens the item in **Chrome** when you click it.
 
 No cookie needed.
 

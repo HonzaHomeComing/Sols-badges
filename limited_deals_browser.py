@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Browse cheap Roblox limiteds (0–50 Robux) with in-app previews.
+"""Browse cheap Roblox limiteds (1–50 Robux) with in-app previews.
 
 - Scans marketplace limited / Limited U items
+- Skips free (0 R$) items
 - Shows large thumbnails in the window
 - Click an item to open it in Google Chrome
 """
@@ -95,7 +96,8 @@ def effective_price(item: dict[str, Any]) -> int | None:
 
 def is_cheap_limited(item: dict[str, Any], max_price: int) -> bool:
     price = effective_price(item)
-    if price is None or price < 0 or price > max_price:
+    # Skip freebies; only show paid limiteds in the 1..max_price range.
+    if price is None or price < 1 or price > max_price:
         return False
 
     restrictions = set(item.get("itemRestrictions") or [])
@@ -148,7 +150,7 @@ def scan_limited_deals(
 
         params: list[tuple[str, str | int]] = [
             ("MaxPrice", max_price),
-            ("MinPrice", 0),
+            ("MinPrice", 1),  # skip free items
             ("limit", 120),
             ("SortType", 3),
             ("SalesTypeFilter", 2),  # Limited / Limited U / collectibles
@@ -245,7 +247,7 @@ def download_image(url: str) -> Image.Image | None:
 class LimitedDealsApp(tk.Tk):
     def __init__(self) -> None:
         super().__init__()
-        self.title("Roblox Limited Deals Browser (0–50 R$)")
+        self.title("Roblox Limited Deals Browser (1–50 R$)")
         self.geometry("1280x860")
         self.minsize(1100, 720)
 
@@ -269,7 +271,7 @@ class LimitedDealsApp(tk.Tk):
         ).pack(anchor=tk.W)
         ttk.Label(
             root,
-            text="Scans marketplace limiteds priced 0–50 Robux · click any item to open it in Chrome",
+            text="Scans marketplace limiteds priced 1–50 Robux (skips free) · click any item to open it in Chrome",
         ).pack(anchor=tk.W, pady=(2, 12))
 
         controls = ttk.Frame(root)
@@ -279,7 +281,7 @@ class LimitedDealsApp(tk.Tk):
         self.max_price_var = tk.IntVar(value=DEFAULT_MAX_PRICE)
         ttk.Spinbox(
             controls,
-            from_=0,
+            from_=1,
             to=50,
             width=6,
             textvariable=self.max_price_var,
@@ -386,7 +388,7 @@ class LimitedDealsApp(tk.Tk):
             messagebox.showerror("Invalid input", "Max price and pages must be numbers.")
             return
 
-        max_price = max(0, min(50, max_price))
+        max_price = max(1, min(50, max_price))
         max_pages = max(1, max_pages)
         self.max_price_var.set(max_price)
 
@@ -493,7 +495,7 @@ class LimitedDealsApp(tk.Tk):
                 )
             image_label.pack()
 
-            price_text = "Free" if price == 0 else f"{price} R$"
+            price_text = f"{price} R$"
             title = tk.Label(
                 card,
                 text=name[:42] + ("…" if len(name) > 42 else ""),
@@ -539,7 +541,8 @@ class LimitedDealsApp(tk.Tk):
             self.cards_frame.columnconfigure(col, weight=1)
 
         self._set_summary(
-            f"Showing {shown} limiteds at 0–{max_price} R$. Click any card to open in Chrome."
+            f"Showing {shown} limiteds at 1–{max_price} R$ (free skipped). "
+            "Click any card to open in Chrome."
         )
         self._set_status("Done.")
 
