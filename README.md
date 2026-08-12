@@ -67,6 +67,8 @@ Flow: paste cookie → **Find free items** → review list → **Agree — claim
 
 Scans the marketplace for **limited / Limited U** items from **1 R$ up to whatever max price you set** (skips free), shows big thumbnails in the app, and opens the item in **Chrome** when you click it.
 
+Loads **100 paid limiteds per page**. Scroll down and use **Load page N** to continue from the saved catalog cursor. The cursor token, max price, and item list are saved to `limited_deals_browser_state.json` so progress is still there when you reopen the app.
+
 No cookie needed.
 
 Windows: double-click `run_limited_deals.bat`
@@ -78,14 +80,15 @@ python limited_deals_browser.py
 Flow:
 
 1. Set your **Max price** (any amount)
-2. Click **Scan marketplace**
-3. Browse the large preview grid
+2. Click **Scan marketplace** (loads the first 100)
+3. Browse the preview grid; scroll down and click **Load page 2** for the next 100
 4. Click any item → opens in Chrome
+5. Close and reopen anytime — progress restores automatically
 
 Options:
 
 - Max price (your choice)
-- Max pages (more pages = more of the marketplace)
+- Clear saved (wipes cursor token + progress)
 
 ---
 
