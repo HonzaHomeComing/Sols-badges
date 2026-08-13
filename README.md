@@ -94,7 +94,12 @@ Options:
 
 ## 4) Spending analyzer
 
-Shows how much Robux you’ve spent from purchase history, splits it by category, estimates **EUR / CZK** (and USD), and graphs **when you spent the most**.
+Reads both transaction types from My Transactions:
+
+- **Purchases** — Robux you spent on items / passes / products (category breakdown + graph)
+- **Currency Purchases** — Robux packs you bought with real money (actual cash total from known pack prices)
+
+Also estimates EUR / CZK / USD for Robux spent (fallback pack rate), and graphs **when you spent the most Robux**.
 
 Windows: double-click `run_spending.bat`
 
@@ -105,14 +110,14 @@ python robux_spending_analyzer.py
 Flow:
 
 1. Paste cookie
-2. Pick a Robux pack rate (affects money estimate)
+2. Pick a fallback Robux pack rate (used only for unmapped pack sizes / spend estimate)
 3. Click **Analyze spending**
 4. Switch graph range: **1 day / 7 days / 30 days / 1 year / 10 years / Custom**
 
 Notes:
 
-- Uses Roblox purchase transaction history (may not include your entire lifetime)
-- Money values are estimates, not exact bank receipts
+- Uses Roblox transaction history (may not include your entire lifetime)
+- Cash total prefers known pack sticker prices from Currency Purchases; unmatched amounts use the fallback rate
 - Peak bar on the graph is highlighted in orange
 
 ---

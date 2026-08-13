@@ -4,7 +4,7 @@
 Window flow:
 1. Paste .ROBLOSECURITY cookie
 2. Click Analyze spending
-3. See totals, category breakdown, and a graph of when you spent the most
+3. See Robux spent (Purchases), real cash from Currency Purchases, categories, and a graph
 """
 
 from __future__ import annotations
@@ -30,9 +30,13 @@ from dotenv import load_dotenv
 AUTH_PROBE_URL = "https://auth.roblox.com/v2/logout"
 USERS_URL = "https://users.roblox.com/v1/users/authenticated"
 TRANSACTIONS_URL = "https://economy.roblox.com/v2/users/{user_id}/transactions"
+TRANSACTION_TOTALS_URL = (
+    "https://economy.roblox.com/v2/users/{user_id}/transaction-totals"
+)
 CURRENCY_URL = "https://economy.roblox.com/v1/user/currency"
 FX_URL = "https://open.er-api.com/v6/latest/USD"
 
+# Fallback rate when a Currency Purchase amount does not match a known pack.
 ROBUX_PACKS: dict[str, tuple[float, int]] = {
     "400 R$ pack ($4.99)": (4.99, 400),
     "800 R$ pack ($9.99)": (9.99, 800),
@@ -41,6 +45,34 @@ ROBUX_PACKS: dict[str, tuple[float, int]] = {
     "10000 R$ pack ($99.99)": (99.99, 10000),
 }
 DEFAULT_PACK = "800 R$ pack ($9.99)"
+
+# Known Robux pack sizes → USD sticker price (incl. common Premium bonus amounts).
+# Used to turn Currency Purchase rows into actual cash spent.
+KNOWN_PACK_USD: dict[int, float] = {
+    80: 0.99,
+    88: 0.99,
+    400: 4.99,
+    440: 4.99,
+    500: 4.99,
+    800: 9.99,
+    880: 9.99,
+    1000: 9.99,
+    1700: 19.99,
+    1870: 19.99,
+    2000: 19.99,
+    4500: 49.99,
+    4950: 49.99,
+    5500: 49.99,
+    10000: 99.99,
+    11000: 99.99,
+}
+
+# Roblox My Transactions → economy API transactionType values.
+CURRENCY_PURCHASE_TYPE_CANDIDATES = (
+    "CurrencyPurchase",
+    "CurrencyPurchases",
+    "PurchaseOfRobux",
+)
 
 RANGE_OPTIONS = ("1 day", "7 days", "30 days", "1 year", "10 years", "Custom")
 
@@ -165,16 +197,19 @@ def parse_purchase_time(purchase: dict[str, Any]) -> datetime | None:
     return dt.astimezone(timezone.utc)
 
 
-def fetch_purchases(
+def fetch_transactions(
     client: RobloxSession,
     user_id: int,
+    transaction_type: str,
     *,
+    label: str | None = None,
     log: LogFn | None = None,
     should_cancel: Callable[[], bool] | None = None,
 ) -> list[dict[str, Any]]:
     log = log or (lambda _msg: None)
     should_cancel = should_cancel or (lambda: False)
-    purchases: list[dict[str, Any]] = []
+    label = label or transaction_type
+    rows: list[dict[str, Any]] = []
     cursor: str | None = ""
     page = 0
 
@@ -182,7 +217,10 @@ def fetch_purchases(
         if should_cancel():
             raise RuntimeError("Cancelled.")
 
-        params: dict[str, Any] = {"transactionType": "Purchase", "limit": 100}
+        params: dict[str, Any] = {
+            "transactionType": transaction_type,
+            "limit": 100,
+        }
         if cursor:
             params["cursor"] = cursor
 
@@ -193,20 +231,116 @@ def fetch_purchases(
         )
         if response.status_code != 200:
             raise RuntimeError(
-                f"Failed to fetch purchases ({response.status_code}): {response.text}"
+                f"Failed to fetch {label} ({response.status_code}): {response.text}"
             )
 
         payload = response.json()
         page_data = payload.get("data") or []
-        purchases.extend(page_data)
+        rows.extend(page_data)
         page += 1
-        log(f"Fetched purchase page {page} · {len(purchases)} transactions so far")
+        log(f"Fetched {label} page {page} · {len(rows)} transactions so far")
 
         cursor = payload.get("nextPageCursor")
         if not cursor:
             break
 
-    return purchases
+    return rows
+
+
+def fetch_purchases(
+    client: RobloxSession,
+    user_id: int,
+    *,
+    log: LogFn | None = None,
+    should_cancel: Callable[[], bool] | None = None,
+) -> list[dict[str, Any]]:
+    """Item / game-pass / etc. Robux spending (My Transactions → Purchases)."""
+    return fetch_transactions(
+        client,
+        user_id,
+        "Purchase",
+        label="purchases",
+        log=log,
+        should_cancel=should_cancel,
+    )
+
+
+def fetch_currency_purchases(
+    client: RobloxSession,
+    user_id: int,
+    *,
+    log: LogFn | None = None,
+    should_cancel: Callable[[], bool] | None = None,
+) -> tuple[list[dict[str, Any]], str | None]:
+    """Robux pack buys with real money (My Transactions → Currency Purchases)."""
+    log = log or (lambda _msg: None)
+    last_error: str | None = None
+    # Prefer the candidate whose first page actually returns rows. Some invalid
+    # type names may 200 with an empty list.
+    best_type: str | None = None
+    best_count = -1
+
+    for type_name in CURRENCY_PURCHASE_TYPE_CANDIDATES:
+        if should_cancel and should_cancel():
+            raise RuntimeError("Cancelled.")
+        response = client.request(
+            "GET",
+            TRANSACTIONS_URL.format(user_id=user_id),
+            params={"transactionType": type_name, "limit": 100},
+        )
+        if response.status_code != 200:
+            last_error = f"{type_name} → HTTP {response.status_code}"
+            continue
+        page_data = response.json().get("data") or []
+        count = len(page_data)
+        log(f"Currency Purchase probe {type_name}: {count} on first page")
+        if count > best_count:
+            best_count = count
+            best_type = type_name
+        if count > 0:
+            # Strong signal — use this type and paginate fully.
+            best_type = type_name
+            break
+
+    if best_type is None:
+        log(
+            "Could not load Currency Purchases "
+            f"({last_error or 'no matching transactionType'})."
+        )
+        return [], None
+
+    rows = fetch_transactions(
+        client,
+        user_id,
+        best_type,
+        label="currency purchases",
+        log=log,
+        should_cancel=should_cancel,
+    )
+    return rows, best_type
+
+
+def fetch_transaction_totals(
+    client: RobloxSession,
+    user_id: int,
+    *,
+    time_frame: str = "Year",
+    log: LogFn | None = None,
+) -> dict[str, Any] | None:
+    log = log or (lambda _msg: None)
+    response = client.request(
+        "GET",
+        TRANSACTION_TOTALS_URL.format(user_id=user_id),
+        params={"timeFrame": time_frame, "transactionType": "summary"},
+    )
+    if response.status_code != 200:
+        log(
+            f"Transaction totals unavailable ({response.status_code}); "
+            "continuing with detailed history only."
+        )
+        return None
+    payload = response.json()
+    return payload if isinstance(payload, dict) else None
 
 
 def summarize_spending(purchases: list[dict[str, Any]]) -> dict[str, Any]:
@@ -227,6 +361,75 @@ def summarize_spending(purchases: list[dict[str, Any]]) -> dict[str, Any]:
         "total_robux": total,
         "purchase_count": counted,
         "by_category": ranked,
+    }
+
+
+def pack_usd_for_robux(robux: int, fallback_rate: float) -> tuple[float, bool]:
+    """Return (usd, exact_pack_match)."""
+    if robux in KNOWN_PACK_USD:
+        return KNOWN_PACK_USD[robux], True
+    return robux * fallback_rate, False
+
+
+def usd_per_robux(pack_name: str) -> float:
+    usd, robux = ROBUX_PACKS[pack_name]
+    return usd / robux
+
+
+def summarize_currency_purchases(
+    currency_purchases: list[dict[str, Any]],
+    *,
+    fallback_pack_name: str,
+) -> dict[str, Any]:
+    fallback_rate = usd_per_robux(fallback_pack_name)
+    total_robux = 0
+    total_usd = 0.0
+    counted = 0
+    exact_matches = 0
+    estimated = 0
+    by_amount: dict[int, dict[str, Any]] = {}
+
+    for row in currency_purchases:
+        amount = purchase_amount(row)
+        if amount <= 0:
+            continue
+        usd, exact = pack_usd_for_robux(amount, fallback_rate)
+        total_robux += amount
+        total_usd += usd
+        counted += 1
+        if exact:
+            exact_matches += 1
+        else:
+            estimated += 1
+
+        bucket = by_amount.setdefault(
+            amount,
+            {"count": 0, "robux": 0, "usd": 0.0, "exact": exact},
+        )
+        bucket["count"] += 1
+        bucket["robux"] += amount
+        bucket["usd"] += usd
+
+    ranked = sorted(
+        (
+            (
+                f"{robux:,} R$ pack × {info['count']}",
+                info["robux"],
+                info["usd"],
+                bool(info["exact"]),
+            )
+            for robux, info in by_amount.items()
+        ),
+        key=lambda row: row[2],
+        reverse=True,
+    )
+    return {
+        "total_robux": total_robux,
+        "purchase_count": counted,
+        "total_usd": total_usd,
+        "exact_matches": exact_matches,
+        "estimated_count": estimated,
+        "by_pack": ranked,
     }
 
 
@@ -365,11 +568,6 @@ def build_timeline(
     }
 
 
-def usd_per_robux(pack_name: str) -> float:
-    usd, robux = ROBUX_PACKS[pack_name]
-    return usd / robux
-
-
 def fetch_fx_rates(log: LogFn | None = None) -> dict[str, float]:
     log = log or (lambda _msg: None)
     try:
@@ -412,6 +610,7 @@ class SpendingAnalyzerApp(tk.Tk):
         self._cancel = threading.Event()
         self._busy = False
         self._purchases: list[dict[str, Any]] = []
+        self._currency_purchases: list[dict[str, Any]] = []
         self._fx: dict[str, float] = {"EUR": 0.92, "CZK": 23.0}
         self._pack_name = DEFAULT_PACK
 
@@ -430,7 +629,10 @@ class SpendingAnalyzerApp(tk.Tk):
         ).pack(anchor=tk.W)
         ttk.Label(
             root,
-            text="Totals, categories, money estimates, and a graph of when you spent the most.",
+            text=(
+                "Detects Purchases (Robux spent) and Currency Purchases (real money for Robux), "
+                "then totals both with categories and a spending graph."
+            ),
         ).pack(anchor=tk.W, pady=(2, 12))
 
         ttk.Label(root, text="Your .ROBLOSECURITY cookie").pack(anchor=tk.W)
@@ -449,7 +651,10 @@ class SpendingAnalyzerApp(tk.Tk):
 
         pack_row = ttk.Frame(root)
         pack_row.pack(fill=tk.X, pady=(0, 8))
-        ttk.Label(pack_row, text="Robux pack rate for money estimate").pack(side=tk.LEFT)
+        ttk.Label(
+            pack_row,
+            text="Fallback pack rate (only for unmapped Currency Purchases / spend estimate)",
+        ).pack(side=tk.LEFT)
         self.pack_var = tk.StringVar(value=DEFAULT_PACK)
         ttk.Combobox(
             pack_row,
@@ -471,14 +676,14 @@ class SpendingAnalyzerApp(tk.Tk):
         self.cancel_btn.pack(side=tk.LEFT, padx=(8, 0))
 
         self.summary_var = tk.StringVar(
-            value="Paste your cookie, pick a Robux pack rate, then analyze."
+            value="Paste your cookie, then analyze Purchases + Currency Purchases."
         )
         ttk.Label(root, textvariable=self.summary_var, font=("Segoe UI", 11, "bold")).pack(
             anchor=tk.W, pady=(4, 6)
         )
 
         self.money_var = tk.StringVar(value="")
-        ttk.Label(root, textvariable=self.money_var, font=("Segoe UI", 12)).pack(
+        ttk.Label(root, textvariable=self.money_var, font=("Segoe UI", 12), justify=tk.LEFT).pack(
             anchor=tk.W, pady=(0, 8)
         )
 
@@ -531,13 +736,13 @@ class SpendingAnalyzerApp(tk.Tk):
         self.canvas = FigureCanvasTkAgg(self.figure, master=graph_frame)
         self.canvas.get_tk_widget().pack(fill=tk.BOTH, expand=True)
 
-        ttk.Label(root, text="Spending by category").pack(anchor=tk.W)
+        ttk.Label(root, text="Currency Purchases + spending by category").pack(anchor=tk.W)
         table_frame = ttk.Frame(root)
         table_frame.pack(fill=tk.BOTH, expand=False, pady=(4, 8))
 
         columns = ("category", "robux", "share", "eur", "czk")
         self.tree = ttk.Treeview(
-            table_frame, columns=columns, show="headings", height=7
+            table_frame, columns=columns, show="headings", height=9
         )
         self.tree.heading("category", text="Category")
         self.tree.heading("robux", text="Robux")
@@ -694,7 +899,7 @@ class SpendingAnalyzerApp(tk.Tk):
                 user_id = int(user["id"])
                 username = user.get("name") or str(user_id)
                 balance = client.get_robux_balance()
-                self._set_status(f"Signed in as {username}. Loading purchases...")
+                self._set_status(f"Signed in as {username}. Loading Purchases...")
 
                 purchases = fetch_purchases(
                     client,
@@ -702,10 +907,32 @@ class SpendingAnalyzerApp(tk.Tk):
                     log=self._set_status,
                     should_cancel=self._cancel.is_set,
                 )
+                self._set_status("Loading Currency Purchases...")
+                currency_purchases, currency_type = fetch_currency_purchases(
+                    client,
+                    user_id,
+                    log=self._set_status,
+                    should_cancel=self._cancel.is_set,
+                )
+                totals = fetch_transaction_totals(
+                    client,
+                    user_id,
+                    time_frame="Year",
+                    log=self._set_status,
+                )
                 summary = summarize_spending(purchases)
+                currency_summary = summarize_currency_purchases(
+                    currency_purchases,
+                    fallback_pack_name=pack_name,
+                )
                 self._set_status("Fetching EUR/CZK exchange rates...")
                 fx = fetch_fx_rates(log=self._set_status)
-                money = estimate_money(summary["total_robux"], pack_name, fx)
+                spend_money = estimate_money(summary["total_robux"], pack_name, fx)
+                cash_money = {
+                    "USD": float(currency_summary["total_usd"]),
+                    "EUR": float(currency_summary["total_usd"]) * fx["EUR"],
+                    "CZK": float(currency_summary["total_usd"]) * fx["CZK"],
+                }
 
                 self.after(
                     0,
@@ -713,8 +940,13 @@ class SpendingAnalyzerApp(tk.Tk):
                         username=username,
                         balance=balance,
                         purchases=purchases,
+                        currency_purchases=currency_purchases,
+                        currency_type=currency_type,
                         summary=summary,
-                        money=money,
+                        currency_summary=currency_summary,
+                        spend_money=spend_money,
+                        cash_money=cash_money,
+                        totals=totals,
                         pack_name=pack_name,
                         fx=fx,
                     ),
@@ -733,31 +965,101 @@ class SpendingAnalyzerApp(tk.Tk):
         username: str,
         balance: int | None,
         purchases: list[dict[str, Any]],
+        currency_purchases: list[dict[str, Any]],
+        currency_type: str | None,
         summary: dict[str, Any],
-        money: dict[str, float],
+        currency_summary: dict[str, Any],
+        spend_money: dict[str, float],
+        cash_money: dict[str, float],
+        totals: dict[str, Any] | None,
         pack_name: str,
         fx: dict[str, float],
     ) -> None:
         self._purchases = purchases
+        self._currency_purchases = currency_purchases
         self._fx = fx
         self._pack_name = pack_name
 
         total = int(summary["total_robux"])
         count = int(summary["purchase_count"])
+        bought = int(currency_summary["total_robux"])
+        bought_count = int(currency_summary["purchase_count"])
         balance_text = (
             f"{balance:,} R$ on hand" if balance is not None else "balance unknown"
         )
 
         self.summary_var.set(
-            f"{username}: spent {total:,} Robux across {count:,} purchases "
+            f"{username}: spent {total:,} Robux across {count:,} Purchases · "
+            f"bought {bought:,} Robux across {bought_count:,} Currency Purchases "
             f"({balance_text})"
         )
-        self.money_var.set(
-            f"Estimated cash value using {pack_name}:\n"
-            f"€ {money['EUR']:,.2f}   ·   {money['CZK']:,.2f} Kč   ·   $ {money['USD']:,.2f}"
+
+        exact = int(currency_summary["exact_matches"])
+        estimated = int(currency_summary["estimated_count"])
+        cash_note = (
+            f"{exact} pack(s) matched known prices"
+            + (f", {estimated} used fallback {pack_name}" if estimated else "")
         )
+        year_note = ""
+        if totals:
+            purchases_total = totals.get("purchasesTotal")
+            currency_total = totals.get("currencyPurchasesTotal")
+            bits = []
+            if purchases_total is not None:
+                bits.append(f"year Purchases total {int(purchases_total):,} R$")
+            if currency_total is not None:
+                bits.append(
+                    f"year Currency Purchases {int(currency_total):,} R$"
+                )
+            if bits:
+                year_note = "\nRoblox year summary: " + " · ".join(bits)
+
+        if bought_count:
+            self.money_var.set(
+                "Actual cash from Currency Purchases "
+                f"({cash_note}):\n"
+                f"€ {cash_money['EUR']:,.2f}   ·   "
+                f"{cash_money['CZK']:,.2f} Kč   ·   "
+                f"$ {cash_money['USD']:,.2f}\n"
+                "Estimated cash-equivalent of Robux spent on items "
+                f"(fallback {pack_name}):\n"
+                f"€ {spend_money['EUR']:,.2f}   ·   "
+                f"{spend_money['CZK']:,.2f} Kč   ·   "
+                f"$ {spend_money['USD']:,.2f}"
+                f"{year_note}"
+            )
+        else:
+            self.money_var.set(
+                "No Currency Purchases found"
+                + (f" (tried API type {currency_type})" if currency_type else "")
+                + ".\n"
+                "Estimated cash-equivalent of Robux spent on items "
+                f"(fallback {pack_name}):\n"
+                f"€ {spend_money['EUR']:,.2f}   ·   "
+                f"{spend_money['CZK']:,.2f} Kč   ·   "
+                f"$ {spend_money['USD']:,.2f}"
+                f"{year_note}"
+            )
 
         self._clear_table()
+        # Currency purchase packs first, then spend categories.
+        for pack_label, robux, usd, exact_pack in currency_summary["by_pack"]:
+            prefix = "Currency Purchase" if exact_pack else "Currency Purchase (est.)"
+            eur = usd * fx["EUR"]
+            czk = usd * fx["CZK"]
+            share = (robux / bought * 100.0) if bought else 0.0
+            self.tree.insert(
+                "",
+                tk.END,
+                values=(
+                    f"{prefix}: {pack_label}",
+                    f"{robux:,}",
+                    f"{share:.1f}%",
+                    f"€ {eur:,.2f}",
+                    f"{czk:,.2f} Kč",
+                ),
+            )
+
         rate = usd_per_robux(pack_name)
         for category, robux in summary["by_category"]:
             share = (robux / total * 100.0) if total else 0.0
@@ -768,7 +1070,7 @@ class SpendingAnalyzerApp(tk.Tk):
                 "",
                 tk.END,
                 values=(
-                    category,
+                    f"Spent: {category}",
                     f"{robux:,}",
                     f"{share:.1f}%",
                     f"€ {eur:,.2f}",
@@ -783,13 +1085,17 @@ class SpendingAnalyzerApp(tk.Tk):
         except Exception as exc:  # noqa: BLE001
             self.peak_var.set(f"Could not build timeline: {exc}")
 
-        if not summary["by_category"]:
-            self._set_status("No Robux purchases found in returned history.")
-        else:
+        if not summary["by_category"] and not currency_summary["by_pack"]:
+            self._set_status("No Purchases or Currency Purchases found in returned history.")
+        elif summary["by_category"]:
             top = summary["by_category"][0]
             self._set_status(
-                f"Top category: {top[0]} ({top[1]:,} R$). "
-                f"Use the range buttons to find spending spikes."
+                f"Top spend category: {top[0]} ({top[1]:,} R$). "
+                f"Cash total uses Currency Purchases; graph shows Robux spent."
+            )
+        else:
+            self._set_status(
+                "Currency Purchases loaded. No item Purchases found in returned history."
             )
 
 
@@ -819,24 +1125,54 @@ def run_cli(args: argparse.Namespace) -> int:
     user = client.get_authenticated_user()
     user_id = int(user["id"])
     purchases = fetch_purchases(client, user_id, log=log)
+    currency_purchases, currency_type = fetch_currency_purchases(
+        client, user_id, log=log
+    )
+    totals = fetch_transaction_totals(client, user_id, time_frame="Year", log=log)
     summary = summarize_spending(purchases)
+    currency_summary = summarize_currency_purchases(
+        currency_purchases, fallback_pack_name=args.pack
+    )
     fx = fetch_fx_rates(log=log)
-    money = estimate_money(summary["total_robux"], args.pack, fx)
+    spend_money = estimate_money(summary["total_robux"], args.pack, fx)
+    cash_usd = float(currency_summary["total_usd"])
     start, end = range_window("30 days")
     timeline = build_timeline(purchases, start, end)
 
     print()
     print(f"User: {user.get('name')} ({user_id})")
-    print(f"Total Robux spent: {summary['total_robux']:,}")
-    print(f"Purchases counted: {summary['purchase_count']:,}")
-    print(f"Est. EUR: € {money['EUR']:,.2f}")
-    print(f"Est. CZK: {money['CZK']:,.2f} Kč")
-    print(f"Est. USD: $ {money['USD']:,.2f}")
+    print(f"Robux spent (Purchases): {summary['total_robux']:,}")
+    print(f"Purchase transactions: {summary['purchase_count']:,}")
     print(
-        f"\n30-day peak: {timeline['peak_label']} · {timeline['peak_value']:,} R$ "
+        f"Robux bought (Currency Purchases): {currency_summary['total_robux']:,} "
+        f"via type={currency_type or 'n/a'}"
+    )
+    print(f"Currency Purchase transactions: {currency_summary['purchase_count']:,}")
+    print(
+        f"Actual cash from Currency Purchases: "
+        f"$ {cash_usd:,.2f} · € {cash_usd * fx['EUR']:,.2f} · "
+        f"{cash_usd * fx['CZK']:,.2f} Kč"
+    )
+    print(
+        f"Estimated cash-equivalent of Robux spent ({args.pack}): "
+        f"$ {spend_money['USD']:,.2f} · € {spend_money['EUR']:,.2f} · "
+        f"{spend_money['CZK']:,.2f} Kč"
+    )
+    if totals:
+        print(
+            "Year summary totals: "
+            f"purchasesTotal={totals.get('purchasesTotal')} "
+            f"currencyPurchasesTotal={totals.get('currencyPurchasesTotal')}"
+        )
+    print(
+        f"\n30-day spend peak: {timeline['peak_label']} · {timeline['peak_value']:,} R$ "
         f"(range total {timeline['total_in_range']:,} R$)"
     )
-    print("\nBy category:")
+    print("\nCurrency Purchase packs:")
+    for pack_label, robux, usd, exact in currency_summary["by_pack"]:
+        tag = "" if exact else " (est.)"
+        print(f"  {pack_label}{tag}: {robux:,} R$ · $ {usd:,.2f}")
+    print("\nSpent by category:")
     for category, robux in summary["by_category"]:
         print(f"  {category}: {robux:,} R$")
     return 0
