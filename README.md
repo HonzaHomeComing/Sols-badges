@@ -1,16 +1,17 @@
 # Sols-badges
 
-Windowed Roblox tools:
+Windowed tools:
 
 1. **Badge cleaner** — keep Sol's Studio badges, delete the rest
 2. **Free item claimer** — scan free catalog items and claim them
 3. **Limited deals browser** — browse limiteds by your max price with previews
 4. **Spending analyzer** — total Robux spent, categories, EUR/CZK estimates
+5. **Discord channel cleaner** — delete human messages; keep bots/apps and webhooks
 
 ## Setup
 
 ```bash
-pip install requests python-dotenv Pillow matplotlib
+pip install requests python-dotenv Pillow matplotlib discord.py
 ```
 
 Or:
@@ -122,8 +123,37 @@ Notes:
 
 ---
 
+## 5) Discord channel cleaner
+
+Deletes messages from **real (human) users** in a Discord channel. Keeps messages from **bots/apps** and **webhooks**.
+
+Uses a **Discord bot token** (not a user account token — self-bots violate Discord ToS).
+
+Setup:
+
+1. [Discord Developer Portal](https://discord.com/developers/applications) → New Application → Bot → copy token
+2. Enable **Message Content Intent** under Bot → Privileged Gateway Intents
+3. Invite the bot with **Manage Messages** + **Read Message History** (OAuth2 → URL Generator → `bot` scope)
+4. Enable Developer Mode in Discord → right-click the channel → Copy Channel ID
+
+Windows: double-click `run_discord_cleaner.bat`
+
+```bash
+python discord_channel_cleaner.py
+```
+
+Flow: paste bot token + channel ID → **Find human messages** → review list → **Agree — delete listed messages**
+
+Notes:
+
+- Recent messages (&lt;14 days) are bulk-deleted; older ones are deleted one-by-one
+- The bot must be in the server and able to see the channel
+
+---
+
 ## Notes
 
-- Agree asks one more yes/no confirm (claimer / badge apps)
+- Agree asks one more yes/no confirm (claimer / badge / Discord apps)
 - Roblox may rate-limit; the apps retry automatically
 - Automating catalog actions can break Roblox TOS — use at your own risk
+- Discord user-account automation (self-bots) is against Discord ToS; this tool uses a bot token only
